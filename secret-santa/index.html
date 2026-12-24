@@ -278,7 +278,7 @@ const M=[[
 "Get the whole table to raise their hands at once.",
 "Get four people into a selfie that someone else suggests."
 ]];
-const HOSTS=self.__hosts||["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://test.mosquitto.org:8081/mqtt"];
+const HOSTS=self.__hosts||["wss://mqtt.eclipseprojects.io/mqtt","wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://test.mosquitto.org:8081/mqtt"];
 // #party gives a separate game; #party.2 is a second player in the same browser, for testing.
 const [ROOM="",PROF=""]=location.hash.slice(1).toLowerCase().replace(/[^a-z0-9.-]/g,"").split(".");
 const ROOT="swafan-santa-agents-7k2q/"+(ROOM||"main"),KEY="santa-live-1:"+ROOM+"."+PROF;
