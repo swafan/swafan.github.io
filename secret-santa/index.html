@@ -329,8 +329,9 @@ function queue(l,k){
     delete l.wait[k];if(!l.ready||!lacks(l,k))return;
     const d=k==="game"?{n:s.g}:{...all.get(k)},v=k==="game"?d.n:d.v;
     const m=JSON.stringify({k:k==="game"?"/game":"/p/"+k,d});
-    let ok=false;try{ok=(await fetch(NTFY+"/publish?message="+encodeURIComponent(m),{cache:"no-store"})).ok}catch(e){}
-    if(!ok)try{ok=(await fetch(NTFY,{method:"POST",body:m})).ok}catch(e){}
+    let ok=false,why="";try{const q=await fetch(NTFY+"/publish?message="+encodeURIComponent(m));ok=q.ok;why=q.status}catch(e){why="blocked"}
+    if(!ok)try{const q=await fetch(NTFY,{method:"POST",body:m});ok=q.ok;why+=", "+q.status}catch(e){why+=", blocked"}
+    l.why=ok?"":why;if(!ok)draw();
     if(ok){if(k==="game")l.g=Math.max(l.g,v);else l.ack[k]=l.seen[k]=Math.max(l.seen[k]||0,v)}
     if(ok)queue(l,k);else l.wait[k]=setTimeout(()=>{delete l.wait[k];queue(l,k)},15000);
   },own?(k==="game"||!r.ok||r.gone?0:1500):4000+Math.random()*9000);
@@ -412,7 +413,7 @@ function draw(){
     const open=show&&p.ok;
     $("who").textContent="Agent "+p.name;$("peek").textContent=show?"Hide":"Show";$("peek").hidden=!p.ok;
     $("ch").textContent=p.ok?"Missions hidden":"Dealing your missions…";
-    $("cp").textContent=p.ok?"Tap Show when nobody is looking.":"Checking that nobody else has the same ones.";
+    $("cp").textContent=p.ok?"Tap Show when nobody is looking.":"Checking that nobody else has the same ones."+(!p.ok&&links.some(l=>l.why)?" This network is slow or blocking the game, still trying. Switching between Wi-Fi and mobile data may help. ("+links.find(l=>l.why).why+")":"");
     $("cover").hidden=open;$("open").hidden=!open;
     missions(p).forEach((t,i)=>$("m"+i).textContent=open?t:"");
     document.querySelectorAll("[data-m]").forEach(b=>b.setAttribute("aria-pressed",p.marks[b.dataset.i]===b.dataset.m));
