@@ -282,6 +282,7 @@ const HOSTS=self.__hosts||["wss://mqtt.eclipseprojects.io/mqtt","wss://broker.em
 // #party gives a separate game; #party.2 is a second player in the same browser, for testing.
 const [ROOM="",PROF=""]=location.hash.slice(1).toLowerCase().replace(/[^a-z0-9.-]/g,"").split(".");
 const ROOT="swafan-santa-agents-7k2q/"+(ROOM||"main"),KEY="santa-live-1:"+ROOM+"."+PROF;
+const NTFY=(self.__ntfy??"https://ntfy.sh")+"/swafan-santa-7k2q-"+(ROOM||"main").replace(/\./g,"-");
 const $=i=>document.getElementById(i),T=["Easy","Medium","Hard"],N=30;
 const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>(x%36).toString(36)).join("");
 let s={id:rid(),rec:null,g:0},view="setup",show=false,asking=false,sure="",synced=false,late=false,settle=0;
@@ -310,14 +311,40 @@ function clean(r,id){
 }
 
 // Relays: every phone uses all of them and passes on whatever a relay is missing.
-const links=[];
+const links=[],acted=new Set();
 const up=()=>links.some(l=>l.ready);
 function spread(){
   for(const l of links)if(l.ready){
+    if(l.http){for(const r of all.values())if(r.g===s.g||acted.has(r.id))queue(l,r.id);queue(l,"game");continue}
     for(const r of all.values())if((l.seen[r.id]||0)<r.v){l.seen[r.id]=r.v;l.c.publish(ROOT+"/p/"+r.id,JSON.stringify(r),{qos:1,retain:true})}
     if(s.g>l.g){l.g=s.g;l.c.publish(ROOT+"/game",JSON.stringify({n:s.g}),{qos:1,retain:true})}
   }
 }
+// The web fallback allows few messages, so each phone sends its own changes and passes on others' only if nobody else has.
+const lacks=(l,k)=>k==="game"?s.g>l.g:(l.seen[k]||0)<(all.get(k)?.v||0);
+function queue(l,k){
+  if(l.wait[k]||!lacks(l,k))return;
+  const r=all.get(k),own=k===s.id||acted.has(k);
+  l.wait[k]=setTimeout(async()=>{
+    delete l.wait[k];if(!l.ready||!lacks(l,k))return;
+    const d=k==="game"?{n:s.g}:{...all.get(k)},v=k==="game"?d.n:d.v;
+    let ok=false;try{ok=(await fetch(NTFY,{method:"POST",body:JSON.stringify({k:k==="game"?"/game":"/p/"+k,d})})).ok}catch(e){}
+    if(ok){if(k==="game")l.g=Math.max(l.g,v);else l.seen[k]=Math.max(l.seen[k]||0,v)}
+    if(ok)queue(l,k);else l.wait[k]=setTimeout(()=>{delete l.wait[k];queue(l,k)},15000);
+  },own?(k==="game"||!r.ok||r.gone?0:1500):4000+Math.random()*9000);
+}
+function web(){
+  if(!self.EventSource)return;
+  const l={ready:false,seen:{},g:0,wait:{},http:true};links.push(l);
+  const open=()=>{
+    const e=new EventSource(NTFY+"/sse?since=all");
+    e.onopen=()=>setTimeout(()=>{if(e.readyState===1)live(l)},1500);
+    e.onmessage=m=>{try{const o=JSON.parse(m.data);if(o.event==="message"){const b=JSON.parse(o.message);got(l,ROOT+b.k,JSON.stringify(b.d))}}catch(x){}};
+    e.onerror=()=>{if(l.ready){l.ready=false;draw()}if(e.readyState===2)setTimeout(open,8000)};
+  };
+  open();
+}
+function live(l){l.ready=true;synced=true;check();spread();if(s.rec&&!s.rec.ok)lockIn();draw()}
 function commit(f){const r=s.rec;if(!r)return;f(r);r.v=Math.max(r.v+1,Date.now());all.set(s.id,r);save();spread();draw()}
 function pick(){const used=new Set(others().map(p=>p.slot)),free=[...Array(N).keys()].filter(k=>!used.has(k));return free.length?free[crypto.getRandomValues(new Uint32Array(1))[0]%free.length]:-1}
 function lockIn(){clearTimeout(settle);if(s.rec&&!s.rec.ok)settle=setTimeout(()=>{if(!synced)return lockIn();commit(r=>r.ok=true)},2500)}
@@ -332,7 +359,7 @@ function newGame(n){
   if(s.rec){show=false;commit(r=>Object.assign(r,{g:n,t:Date.now(),ok:false,marks:["","",""],calls:[]}));lockIn()}
   view="setup";sure="";spread();draw();
 }
-function drop(){s.rec=null;s.id=rid();view="setup";show=false;save()}
+function drop(){acted.add(s.id);s.rec=null;s.id=rid();view="setup";show=false;save()}
 function got(l,topic,text){
   let d;try{d=JSON.parse(text)}catch(e){return}
   if(topic===ROOT+"/game"){if(int(d?.n,0,99999)){l.g=Math.max(l.g,d.n);newGame(d.n)}return}
@@ -350,7 +377,7 @@ function connect(){
   for(const url of HOSTS){
     const l={ready:false,seen:{},g:0};
     l.c=mqtt.connect(url,{clientId:"santa-"+rid(),clean:true,keepalive:25,reconnectPeriod:2500,connectTimeout:9000,queueQoSZero:false});
-    l.c.on("connect",()=>{l.seen={};l.g=0;l.c.subscribe(ROOT+"/#",{qos:1},e=>{if(!e)setTimeout(()=>{if(!l.c.connected)return;l.ready=true;synced=true;check();spread();if(s.rec&&!s.rec.ok)lockIn();draw()},1500)})});
+    l.c.on("connect",()=>{l.seen={};l.g=0;l.c.subscribe(ROOT+"/#",{qos:1},e=>{if(!e)setTimeout(()=>{if(l.c.connected)live(l)},1500)})});
     l.c.on("message",(t,p)=>got(l,t,p.toString()));
     l.c.on("close",()=>{if(l.ready){l.ready=false;draw()}});
     l.c.on("error",()=>{});
@@ -417,7 +444,7 @@ $("join").addEventListener("submit",e=>{
 $("mine0").addEventListener("click",()=>{show=true;go("play")});
 $("home").addEventListener("click",()=>{show=false;go("setup")});
 $("peek").addEventListener("click",()=>{show=!show;draw()});
-$("roster").addEventListener("click",e=>{const id=e.target.dataset.r;if(id)twice(id,()=>{const r=all.get(id);if(r){all.set(id,{...r,gone:true,v:Math.max(r.v+1,Date.now())});spread()}draw()})});
+$("roster").addEventListener("click",e=>{const id=e.target.dataset.r;if(id)twice(id,()=>{const r=all.get(id);if(r){acted.add(id);all.set(id,{...r,gone:true,v:Math.max(r.v+1,Date.now())});spread()}draw()})});
 $("list").addEventListener("click",e=>{const{i,m}=e.target.dataset;if(m)commit(r=>r.marks[i]=r.marks[i]===m?"":m)});
 const call=x=>{asking=false;commit(r=>{if(r.calls.length<3)r.calls.push(x)})};
 $("call").addEventListener("click",()=>{asking=true;draw()});
@@ -427,15 +454,15 @@ $("undo").addEventListener("click",()=>commit(r=>r.calls.pop()));
 $("leave").addEventListener("click",()=>twice("leave",()=>{commit(r=>r.gone=true);drop();go("setup")}));
 $("scores").addEventListener("click",()=>twice("scores",()=>go("end")));
 $("back").addEventListener("click",()=>go("setup"));
-$("again").addEventListener("click",()=>twice("again",()=>newGame(s.g+1)));
+$("again").addEventListener("click",()=>twice("again",()=>{acted.add("game");newGame(s.g+1)}));
 $("clear").addEventListener("click",()=>twice("clear",()=>{
-  for(const q of others())all.set(q.id,{...q,gone:true,v:Math.max(q.v+1,Date.now())});
+  for(const q of others())acted.add(q.id),all.set(q.id,{...q,gone:true,v:Math.max(q.v+1,Date.now())});
   if(s.rec){commit(r=>r.gone=true);drop()}
-  newGame(s.g+1);spread();go("setup")}));
+  acted.add("game");newGame(s.g+1);spread();go("setup")}));
 addEventListener("hashchange",()=>location.reload());
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)for(const l of links)if(!l.c.connected&&!l.c.reconnecting)l.c.reconnect()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)for(const l of links)if(l.c&&!l.c.connected&&!l.c.reconnecting)l.c.reconnect()});
 setTimeout(()=>{late=true;draw()},12000);
-draw();connect();
+draw();connect();web();
 }
 </script>
 </body>
